@@ -36,19 +36,10 @@ trait TErrorPresenter
 			// abychom mohli pouzivat $this->link('this'), musime vytvorit routu, ktera matchne zadanou url
 			[$moduleName, $presenterName] = Helpers::splitName($this->getName());
 
-			if ($moduleName) {
-				foreach ($router->getRouters() as $_routeList) {
-					if ($_routeList->getModule() === $moduleName . ':') {
-						/** @var \ADT\Routing\RouteList $routeList */
-						$routeList = $_routeList;
-
-						break;
-					}
-				}
-			} else {
-				/** @var \ADT\Routing\RouteList $routeList */
-				$routeList = $router;
-			}
+			// seznam modulu muze byt i vnoreny (fancyadmin FancyAdminRouter::getRouteList() je obaluje), bez
+			// nalezeneho seznamu by kazda neexistujici stranka modulu skoncila chybou 500 misto 404
+			/** @var \ADT\Routing\RouteList $routeList */
+			$routeList = ($moduleName ? self::findModuleRouteList($router, $moduleName . ':') : null) ?? $router;
 
 			// vytvorime routu v presnem zneni soucasne url adresy
 			$route = $routeList->createRoute('[<url .*>]', $presenterName . ':' . $this->getAction());
@@ -83,6 +74,23 @@ trait TErrorPresenter
 				}
 			});
 		};
+	}
+
+	private static function findModuleRouteList(Router $router, string $module): ?Router
+	{
+		if (!$router instanceof \Nette\Application\Routers\RouteList) {
+			return null;
+		}
+		foreach ($router->getRouters() as $_router) {
+			if ($_router instanceof \Nette\Application\Routers\RouteList && $_router->getModule() === $module && method_exists($_router, 'createRoute')) {
+				return $_router;
+			}
+			if ($found = self::findModuleRouteList($_router, $module)) {
+				return $found;
+			}
+		}
+
+		return null;
 	}
 
 	/**
