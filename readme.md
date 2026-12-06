@@ -7,6 +7,7 @@
 - ADT\Utils\Guzzle => guzzlehttp/guzzle:^6.3
 - ADT\Utils\ResultSet => kdyby/doctrine:^3.2
 - ADT\Utils\ErrorPresenter, TErrorPresenter => nette/application:^3.2, adt/routing (RouteList)
+- ADT\Utils\OutboundHttp => ext-curl (ext-intl for internationalized domain names)
 
 ## Error page
 
@@ -27,3 +28,42 @@ class ErrorPresenter extends \ADT\Utils\ErrorPresenter
 application:
 	errorPresenter: Web:Error
 ```
+
+## Fetching a URL supplied by a user
+
+`ADT\Utils\OutboundHttp` downloads a URL that comes from a user, a partner or another system (images, CSS,
+webhooks) without SSRF - the request can reach only public web servers, never the server itself or the internal
+network. Never use `file_get_contents()`, `fopen()` or a plain HTTP client for such URLs.
+
+```php
+$http = new \ADT\Utils\OutboundHttp(); // timeout 5 s, 1 MiB, 3 redirects
+$body = $http->get($url); // body of a 2xx response, null otherwise
+
+$http = new \ADT\Utils\OutboundHttp(timeout: 10, maxBytes: 5 * 1024 * 1024, maxRedirects: 0);
+```
+
+```neon
+services:
+	- ADT\Utils\OutboundHttp
+```
+
+`get()` returns `null` (without an exception) for a URL that is not allowed, a network error, a timeout, a status
+other than 2xx, too many redirects or a body over `maxBytes`. What it protects against:
+
+- **other schemes** - only `http` and `https`; `php://filter`, `file://`, `ftp://`, `gopher://` (requests to Redis,
+  memcached ...) are rejected
+- **internal addresses** - every address of the host must be a public IPv4 (`FILTER_FLAG_GLOBAL_RANGE` and the IANA
+  special-purpose ranges: loopback, private, link-local incl. cloud metadata `169.254.169.254`, CGNAT, `0.0.0.0`,
+  multicast, documentation ranges); IPv6 is not supported (IPv6 literals are rejected, only A records are used)
+- **other ports** - only 80 and 443
+- **obfuscated addresses** - numeric forms of an IP that the resolver would accept (`http://2130706433/`,
+  `http://0x7f000001/`, `http://0177.0.0.1/`, `http://127.1/`), `user@host` URLs, backslashes, whitespace and
+  control characters (parsed differently by `parse_url()` and curl)
+- **DNS rebinding** - the checked IP is pinned for the connection (`CURLOPT_RESOLVE`, `CURLOPT_CONNECT_TO`), so DNS
+  cannot return another address between the check and the connection; proxies from the environment are ignored
+- **redirects to internal addresses** - redirects are followed by the class, every target is checked again
+- **slow or huge responses** blocking a PHP worker or filling the memory - connect and total timeout, the download
+  stops at `maxBytes`
+
+Internationalized domain names are converted to punycode when ext-intl is installed, otherwise rejected. The
+response body is untrusted content: validate it (image, CSS) before storing or serving it.
