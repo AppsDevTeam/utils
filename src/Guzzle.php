@@ -12,6 +12,10 @@ class Guzzle
 {
 	private const MAX_BODY_LENGTH = 10000;
 
+	// Zpráva výjimky končí v chybových mailech a ticketech - přihlašovací údaje z hlaviček a URL do ní nesmí
+	private const SENSITIVE_NAME = '/^(authorization|proxy-authorization|cookie|set-cookie)$|key|token|secret|passw|auth/i';
+	private const REDACTED = '[redacted]';
+
 	/**
 	 * @throws Throwable
 	 */
@@ -44,7 +48,7 @@ class Guzzle
 	private static function messageToString(MessageInterface $message): string
 	{
 		if ($message instanceof RequestInterface) {
-			$msg = trim($message->getMethod() . ' ' . $message->getRequestTarget()) . ' HTTP/' . $message->getProtocolVersion();
+			$msg = trim($message->getMethod() . ' ' . self::redactQuery($message->getRequestTarget())) . ' HTTP/' . $message->getProtocolVersion();
 			if (!$message->hasHeader('host')) {
 				$msg .= "\r\nHost: " . $message->getUri()->getHost();
 			}
@@ -55,7 +59,7 @@ class Guzzle
 		}
 
 		foreach ($message->getHeaders() as $name => $values) {
-			$msg .= "\r\n" . $name . ': ' . implode(', ', $values);
+			$msg .= "\r\n" . $name . ': ' . self::redactHeader((string) $name, implode(', ', $values));
 		}
 
 		$body = '';
@@ -70,6 +74,27 @@ class Guzzle
 		}
 
 		return $msg . "\r\n\r\n" . $body;
+	}
+
+	private static function redactHeader(string $name, string $value): string
+	{
+		if (!preg_match(self::SENSITIVE_NAME, $name)) {
+			return $value;
+		}
+
+		// Schéma (Basic, Bearer) zůstává, aby bylo z hlášení vidět, jak se volající přihlašoval
+		return preg_match('/^(Basic|Bearer|Digest|Token)\s/i', $value, $m) ? $m[1] . ' ' . self::REDACTED : self::REDACTED;
+	}
+
+	private static function redactQuery(string $target): string
+	{
+		return (string) preg_replace_callback(
+			'/([?&])([^=&#]*)=([^&#]*)/',
+			function (array $m) {
+				return $m[1] . $m[2] . '=' . (preg_match(self::SENSITIVE_NAME, urldecode($m[2])) ? self::REDACTED : $m[3]);
+			},
+			$target
+		);
 	}
 
 	private static function sanitizeMessage(string $message): string
