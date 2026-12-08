@@ -5,6 +5,8 @@ namespace ADT\Utils\Filters;
 
 use ADT\Utils\FileSystem;
 use Exception;
+use Imagick;
+use ImagickException;
 use Nette\Utils\ImageException;
 
 class Image
@@ -56,6 +58,10 @@ class Image
 		// the filter runs on every render and an original may have megabytes, so it is read only when the thumbnail is missing
 		if (file_exists($this->path . '/' . $newFile)) {
 			return '/' . $newFile;
+		}
+
+		if (!$this->canResize()) {
+			return $originalUrl;
 		}
 
 		$contents = $isRemoteUrl ? @file_get_contents($url) : file_get_contents($this->path . '/' . $url);
@@ -165,7 +171,7 @@ class Image
 		$height = (int)array_pop($segments);
 		$width = (int)array_pop($segments);
 		$originalFile = $info['dirname'] . '/' . implode('_', $segments) . '.' . $extension;
-		if (!file_exists($this->path . '/' . $originalFile)) {
+		if (!file_exists($this->path . '/' . $originalFile) || !$this->canResize()) {
 			return false;
 		}
 		$this->createImage(file_get_contents($this->path . '/' . $originalFile), $width, $height, $mode, static::ExtensionsToFormat[$format], $this->path . '/' . $this->dir . '/' . $url);
@@ -186,6 +192,11 @@ class Image
 
 		FileSystem::createDirAtomically(dirname($newFile));
 
+		if (extension_loaded('imagick')) {
+			$this->createImageWithImagick($contents, $width, $height, $mode, $format, $newFile);
+			return;
+		}
+
 		$prevErrorHandler = set_error_handler(function ($errno, $errstr) use (&$prevErrorHandler) {
 			if ($errno === E_USER_WARNING && $errstr === 'Nette\Utils\Image::fromString(): gd-png: libpng warning: iCCP: known incorrect sRGB profile') {
 				return true;
@@ -196,6 +207,46 @@ class Image
 		set_error_handler($prevErrorHandler);
 		$image->resize($width, $height, $mode);
 		$image->save($newFile, 100, $format);
+	}
+
+	/**
+	 * Imagick decodes a JPEG already reduced to the thumbnail size and outside memory_limit,
+	 * GD always decodes the whole original into PHP memory at about 4 B per pixel.
+	 *
+	 * @throws ImagickException
+	 */
+	private function createImageWithImagick(string $contents, int $width, int $height, int $mode, int $format, string $newFile): void
+	{
+		// Cover is resized to cover the box and cropped to it in the middle, the same as Nette\Utils\Image::resize()
+		$cover = (bool) ($mode & \Nette\Utils\Image::Cover);
+		$resizeMode = $cover ? \Nette\Utils\Image::OrBigger : $mode;
+
+		$image = new Imagick();
+		$size = @getimagesizefromstring($contents);
+		if ($size) {
+			$newSize = \Nette\Utils\Image::calculateSize($size[0], $size[1], $width, $height, $resizeMode);
+			$image->setOption('jpeg:size', $newSize[0] . 'x' . $newSize[1]);
+		}
+		$image->readImageBlob($contents);
+		$newSize ??= \Nette\Utils\Image::calculateSize($image->getImageWidth(), $image->getImageHeight(), $width, $height, $resizeMode);
+
+		if ($image->getImageColorspace() === Imagick::COLORSPACE_CMYK) {
+			$image->transformImageColorspace(Imagick::COLORSPACE_SRGB);
+		}
+		$image->thumbnailImage($newSize[0], $newSize[1]);
+		if ($cover) {
+			$image->cropImage($width, $height, (int) round(($newSize[0] - $width) / 2), (int) round(($newSize[1] - $height) / 2));
+			$image->setImagePage(0, 0, 0, 0);
+		}
+		$image->setImageFormat(self::FormatToExtensions[$format]);
+		$image->setImageCompressionQuality(100);
+		$image->writeImage($newFile);
+		$image->clear();
+	}
+
+	private function canResize(): bool
+	{
+		return extension_loaded('imagick') || extension_loaded('gd');
 	}
 
 	public function getPath(): string
