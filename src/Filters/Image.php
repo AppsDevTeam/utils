@@ -36,38 +36,32 @@ class Image
 		$originalUrl = $url;
 
 		$isRemoteUrl = $this->isRemoteUrl($url);
-
-		// original file does not exist
-		if ($isRemoteUrl) {
-			$contents = @file_get_contents($url);
-			if (!$contents) {
-				return $originalUrl;
-			}
-
-			list($urlWithoutExtension,) = $this->splitUrlOnLastDot($this->removeProtocol($url));
-
-		} else {
+		if (!$isRemoteUrl) {
 			$url = trim($url, '/');
-			if (!file_exists($this->path . '/' . $url))  {
+			if (!file_exists($this->path . '/' . $url)) {
 				return $originalUrl;
 			}
-			$contents = file_get_contents($this->path . '/' . $url);
-
-			if ($this->isAnimatedGif($contents)) {
-				return $originalUrl;
-			}
-
-			list($urlWithoutExtension,) = $this->splitUrlOnLastDot($url);
 		}
 
-		$width = $width * $this->multiplier;
-		$height = $height * $this->multiplier;
 		$ext = pathinfo(parse_url($url, PHP_URL_PATH), PATHINFO_EXTENSION);
 		if ($ext === 'svg') {
 			return $originalUrl;
 		}
 
+		list($urlWithoutExtension,) = $this->splitUrlOnLastDot($isRemoteUrl ? $this->removeProtocol($url) : $url);
+		$width = $width * $this->multiplier;
+		$height = $height * $this->multiplier;
 		$newFile = $this->dir . '/' . $urlWithoutExtension . '_' . $width . '_' . $height . '_' . $mode . '_' . $ext . '.' . self::FormatToExtensions[$format];
+
+		// the filter runs on every render and an original may have megabytes, so it is read only when the thumbnail is missing
+		if (file_exists($this->path . '/' . $newFile)) {
+			return '/' . $newFile;
+		}
+
+		$contents = $isRemoteUrl ? @file_get_contents($url) : file_get_contents($this->path . '/' . $url);
+		if (!$contents || $this->isAnimatedGif($contents)) {
+			return $originalUrl;
+		}
 
 		$this->createImage($contents, $width, $height, $mode, $format, $this->path . '/' . $newFile);
 
