@@ -37,16 +37,6 @@ chmod($base . '/photo.jpeg', 0644);
 Assert::same('/missing.jpeg', $filter->format('/missing.jpeg', 50, 50));
 file_put_contents($base . '/logo.svg', '<svg xmlns="http://www.w3.org/2000/svg"/>');
 Assert::same('/logo.svg', $filter->format('/logo.svg', 50, 50));
-Assert::false(is_dir($base . '/thumbnails/logo_100_100_' . Nette\Utils\Image::OrSmaller . '_svg.webp'));
-
-// an original too large for memory_limit is decoded with a temporarily raised limit, which is restored afterwards
-createJpeg($base . '/large.jpeg', 4000, 3000);
-$limit = (int) ceil((memory_get_usage(true) + 30 * 1024 * 1024) / 1024 / 1024) . 'M';
-ini_set('memory_limit', $limit);
-$thumbnail = $filter->format('/large.jpeg', 100, 100);
-Assert::same('/thumbnails/large_200_200_' . Nette\Utils\Image::OrSmaller . '_jpeg.webp', $thumbnail);
-Assert::true(is_file($base . $thumbnail));
-Assert::same($limit, ini_get('memory_limit'));
-ini_set('memory_limit', '-1');
+Assert::false(is_file($base . '/thumbnails/logo_100_100_' . Nette\Utils\Image::OrSmaller . '_svg.webp'));
 
 Nette\Utils\FileSystem::delete($base);

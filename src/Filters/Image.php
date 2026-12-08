@@ -24,8 +24,6 @@ class Image
 		IMAGETYPE_WEBP => 'webp'
 	];
 
-	private const MemoryReserve = 16 * 1024 * 1024;
-
 	const ExtensionsToFormat = [
 		'webp' => IMAGETYPE_WEBP
 	];
@@ -38,24 +36,21 @@ class Image
 		$originalUrl = $url;
 
 		$isRemoteUrl = $this->isRemoteUrl($url);
-
-		if ($isRemoteUrl) {
-			list($urlWithoutExtension,) = $this->splitUrlOnLastDot($this->removeProtocol($url));
-		} else {
+		if (!$isRemoteUrl) {
 			$url = trim($url, '/');
-			if (!file_exists($this->path . '/' . $url))  {
+			if (!file_exists($this->path . '/' . $url)) {
 				return $originalUrl;
 			}
-			list($urlWithoutExtension,) = $this->splitUrlOnLastDot($url);
 		}
 
-		$width = $width * $this->multiplier;
-		$height = $height * $this->multiplier;
 		$ext = pathinfo(parse_url($url, PHP_URL_PATH), PATHINFO_EXTENSION);
 		if ($ext === 'svg') {
 			return $originalUrl;
 		}
 
+		list($urlWithoutExtension,) = $this->splitUrlOnLastDot($isRemoteUrl ? $this->removeProtocol($url) : $url);
+		$width = $width * $this->multiplier;
+		$height = $height * $this->multiplier;
 		$newFile = $this->dir . '/' . $urlWithoutExtension . '_' . $width . '_' . $height . '_' . $mode . '_' . $ext . '.' . self::FormatToExtensions[$format];
 
 		// the filter runs on every render and an original may have megabytes, so it is read only when the thumbnail is missing
@@ -63,22 +58,12 @@ class Image
 			return '/' . $newFile;
 		}
 
-		if ($isRemoteUrl) {
-			$contents = @file_get_contents($url);
-			if (!$contents) {
-				return $originalUrl;
-			}
-		} else {
-			$contents = file_get_contents($this->path . '/' . $url);
-			if ($this->isAnimatedGif($contents)) {
-				return $originalUrl;
-			}
+		$contents = $isRemoteUrl ? @file_get_contents($url) : file_get_contents($this->path . '/' . $url);
+		if (!$contents || $this->isAnimatedGif($contents)) {
+			return $originalUrl;
 		}
 
 		$this->createImage($contents, $width, $height, $mode, $format, $this->path . '/' . $newFile);
-		if (!file_exists($this->path . '/' . $newFile)) {
-			return $originalUrl;
-		}
 
 		return '/' . $newFile;
 	}
@@ -199,11 +184,6 @@ class Image
 			return;
 		}
 
-		$originalMemoryLimit = $this->raiseMemoryLimit($contents, $width, $height);
-		if ($originalMemoryLimit === false) {
-			return;
-		}
-
 		FileSystem::createDirAtomically(dirname($newFile));
 
 		$prevErrorHandler = set_error_handler(function ($errno, $errstr) use (&$prevErrorHandler) {
@@ -212,65 +192,10 @@ class Image
 			}
 			return $prevErrorHandler ? $prevErrorHandler(...func_get_args()) : false;
 		});
-		try {
-			try {
-				$image = \Nette\Utils\Image::fromString($contents);
-			} finally {
-				set_error_handler($prevErrorHandler);
-			}
-			$image->resize($width, $height, $mode);
-			$image->save($newFile, 100, $format);
-		} finally {
-			if ($originalMemoryLimit !== null) {
-				// the image is released first, lowering the limit then also frees the memory chunks the decoding left cached in the worker
-				unset($image);
-				@ini_set('memory_limit', $originalMemoryLimit);
-			}
-		}
-	}
-
-	/**
-	 * GD decodes the whole original at about 4 bytes per pixel and the memory counts towards memory_limit,
-	 * so a large photo would end the request with a fatal error.
-	 *
-	 * @return string|false|null the original limit to restore, null when no raise was needed, false when the image cannot fit
-	 */
-	private function raiseMemoryLimit(string $contents, int $width, int $height): string|false|null
-	{
-		$size = @getimagesizefromstring($contents);
-		if (!$size || !$size[0] || !$size[1]) {
-			return null;
-		}
-
-		$originalLimit = (string) ini_get('memory_limit');
-		$limit = $this->parseMemoryLimit($originalLimit);
-		$required = memory_get_usage(true) + ($size[0] * $size[1] + $width * $height) * 5 + self::MemoryReserve;
-		if ($limit < 0 || $required <= $limit) {
-			return null;
-		}
-
-		if (@ini_set('memory_limit', (string) $required) === false || $this->parseMemoryLimit((string) ini_get('memory_limit')) < $required) {
-			@ini_set('memory_limit', $originalLimit);
-			return false;
-		}
-
-		return $originalLimit;
-	}
-
-	private function parseMemoryLimit(string $value): int
-	{
-		$value = trim($value);
-		$number = (int) $value;
-		if ($number < 0) {
-			return -1;
-		}
-
-		return match (strtolower(substr($value, -1))) {
-			'g' => $number * 1024 ** 3,
-			'm' => $number * 1024 ** 2,
-			'k' => $number * 1024,
-			default => $number,
-		};
+		$image = \Nette\Utils\Image::fromString($contents);
+		set_error_handler($prevErrorHandler);
+		$image->resize($width, $height, $mode);
+		$image->save($newFile, 100, $format);
 	}
 
 	public function getPath(): string
