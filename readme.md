@@ -8,6 +8,7 @@
 - ADT\Utils\ResultSet => kdyby/doctrine:^3.2
 - ADT\Utils\ErrorPresenter, TErrorPresenter => nette/application:^3.2, adt/routing (RouteList)
 - ADT\Utils\OutboundHttp => ext-curl (ext-intl for internationalized domain names)
+- ADT\Utils\XAccelFileResponse => nette/application:^3.2, nginx of the recipe basic (adt/recipes)
 
 ## Error page
 
@@ -28,6 +29,27 @@ class ErrorPresenter extends \ADT\Utils\ErrorPresenter
 application:
 	errorPresenter: Web:Error
 ```
+
+## Sending a file through nginx
+
+`ADT\Utils\XAccelFileResponse` replaces `Nette\Application\Responses\FileResponse` (same arguments). PHP checks the
+access and sends only the headers, nginx sends the file (`X-Accel-Redirect`) - the FPM worker is free at once instead
+of streaming the file to the client for the whole download (a slow client holds it for minutes and the pool runs out,
+the transfer counts into `max_execution_time`). nginx handles `Range`, `ETag` and `Last-Modified`.
+
+```php
+$this->sendResponse(new \ADT\Utils\XAccelFileResponse($file->getPath(), $file->getName(), 'application/pdf', forceDownload: false));
+```
+
+nginx passes `X_ACCEL_LOCATION` (an internal location aliased to `X_ACCEL_ROOT`) and `X_ACCEL_ROOT` to PHP - the
+recipe `basic` of adt/recipes does it (`/_x_accel/` -> `/var/www/html/`). Without them (CLI, tests, a project
+without the recipe) and for a file outside `X_ACCEL_ROOT` (after `realpath()`) the file goes through `FileResponse`.
+
+- The directory of the file has to be mounted in the nginx container to the same path as in PHP. A directory that only
+  PHP mounts (e.g. `shared/temp` in a stage compose) ends with a 404 from nginx - use `FileResponse` there.
+- nginx keeps only `Content-Type`, `Content-Disposition`, `Cache-Control`, `Expires` and `Set-Cookie` of the response
+  of PHP. Other headers (`Content-Security-Policy: sandbox` for HTML and SVG shown inline) are dropped, such files
+  need `FileResponse`.
 
 ## Fetching a URL supplied by a user
 
